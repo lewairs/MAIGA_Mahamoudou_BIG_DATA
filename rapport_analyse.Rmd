@@ -1,0 +1,235 @@
+---
+title: "Projet RStudio : Analyse Approfondie des Ventes"
+author: "Mahamoudou Maiga"
+date: "2 juin 2026"
+output:
+  rmdformats::readthedown:
+    toc: true
+    number_sections: true
+params:
+  region_cible: "Nord"
+bibliography: bibio.bib
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+
+library(tidyverse)
+library(FactoMineR)
+library(factoextra)
+library(plotly)
+library(viridis)
+library(ggcorrplot)
+
+donnees_completes <- read_csv("ventes.csv")
+
+donnees_completes <- donnees_completes %>% 
+  mutate(ca = prix_unitaire * quantite)
+
+donnees_ventes <- donnees_completes %>% 
+  filter(region == params$region_cible)
+```
+
+# Introduction
+
+Ce projet s'inscrit dans le cadre du module de statistiques et d'analyse de données du cursus L2 Big Data. L'objectif principal est de réaliser une étude complète du cycle des ventes d'une entreprise fictive sur une période de deux ans. En mobilisant les outils du *tidyverse* et des librairies statistiques de R, nous allons explorer les tendances de consommation, modéliser le chiffre d'affaires, segmenter notre portefeuille de clients et concevoir des représentations graphiques optimisées.
+
+Conformément aux instructions reçues, ce rapport est paramétré de manière dynamique. Les analyses présentées ci-dessous ciblent spécifiquement la région **`r params$region_cible`**.
+
+# Exploration des données
+
+## Question 1 : Importation et exploration initiale
+Nous vérifions ici la conformité des types de variables importées et l'intégrité des données (détection de valeurs manquantes).
+
+```{r q1_exploration}
+str(donnees_ventes)
+summary(donnees_ventes)
+colSums(is.na(donnees_ventes))
+```
+
+L'inspection montre que la table filtrée comporte les variables clés décrites dans le protocole. L'analyse confirme qu'il y a 0 valeur manquante au sein de notre jeu de données. Le Chiffre d'Affaires (CA) moyen par transaction ainsi que l'amplitude des prix unitaires nous fournissent nos premières métriques de performance commerciale.
+
+## Question 2 : Chiffre d'affaires mensuel et Saisonnalité
+Nous étudions l'évolution temporelle du chiffre d'affaires agrégé par mois afin de mettre en évidence d'éventuels phénomènes saisonniers.
+
+```{r q2_saisonnalite}
+ca_mensuel <- donnees_ventes %>%
+  mutate(mois = format(date, "%Y-%m")) %>%
+  group_by(mois) %>%
+  summarise(ca_total = sum(ca), .groups = 'drop')
+
+print(ca_mensuel)
+
+donnees_saison <- donnees_ventes %>% 
+  mutate(mois_seul = format(date, "%m"))
+
+modele_anova <- aov(ca ~ mois_seul, data = donnees_saison)
+summary(modele_anova)
+```
+
+Le tableau d'ANOVA fournit la p-value associée au factor temporel. Si la p-value est inférieure à 0.05, nous rejetons l'hypothèse nulle d'égalité des moyennes, confirmant ainsi l'existence d'une saisonnalité statistiquement significative dans les comportements d'achat.
+
+# Modélisation statistique
+
+## Question 3 : Modèle de régression linéaire multiple
+Nous cherchons à quantifier l'influence de la catégorie de produit, de la présence d'une promotion et des volumes vendus sur le chiffre d'affaires d'une transaction.
+
+```{r q3_regression}
+modele_ca <- lm(ca ~ categorie + promotion + quantite, data = donnees_ventes)
+summary(modele_ca)
+
+par(mfrow = c(2, 2))
+plot(modele_ca)
+```
+
+Le sommaire du modèle nous indique la valeur du coefficient de détermination R², représentant la proportion de la variance du chiffre d'affaires expliquée par nos variables explicatives. L'examen des coefficients permet d'identifier l'impact net d'une campagne de promotion ou de l'appartenance à une catégorie spécifique sur la valeur finale d'une vente. Les graphiques des résidus vérifient les hypothèses d'homoscédasticité et de normalité nécessaires à la validité du modèle.
+
+## Question 4 : Segmentation des clients (CAH)
+Afin de regrouper les clients selon leurs habitudes de consommation, nous réalisons une Classification Ascendante Hiérarchique (CAH) sur les données préalablement agrégées par identifiant.
+
+```{r q4_cah}
+profils_clients <- donnees_ventes %>%
+  group_by(client_id) %>%
+  summarise(
+    montant_total = sum(ca),
+    nb_transactions = n(),
+    diversite_cat = n_distinct(categorie),
+    .groups = 'drop'
+  )
+
+clients_scal <- scale(profils_clients[, -1])
+
+matrice_dist <- dist(clients_scal, method = "euclidean")
+cah_clients <- hclust(matrice_dist, method = "ward.D2")
+
+profils_clients$cluster <- as.factor(cutree(cah_clients, k = 3))
+
+profils_clients %>%
+  group_by(cluster) %>%
+  summarise(
+    Effectif = n(),
+    CA_Moyen = mean(montant_total),
+    Transactions_Moyennes = mean(nb_transactions),
+    Diversite_Moyenne = mean(diversite_cat)
+  )
+```
+
+La CAH permet de segmenter notre portefeuille en trois profils types identifiables par leur volume d'achat et leur régularité. Cette approche est détaillée dans les théories classiques de l'analyse de données multidimensionnelles.
+
+## Question 5 : Analyse en Composantes Principales (ACP)
+Pour avoir une vision synthétique des proximités économiques au niveau macro, nous appliquons une ACP sur les variables quantitatives agrégées.
+
+```{r q5_acp}
+Donnees_reg_acp <- donnees_completes %>%
+  group_by(region) %>%
+  summarise(
+    CA_Global = sum(ca),
+    Prix_Moyen_Unitaire = mean(prix_unitaire),
+    Volume_Total = sum(quantite),
+    .groups = 'drop'
+  ) %>%
+  column_to_rownames("region")
+
+resultat_acp <- PCA(Donnees_reg_acp, graph = FALSE)
+
+fviz_pca_biplot(resultat_acp, repel = TRUE)
+```
+
+Les deux premiers axes factoriels capturent l'essentiel de la variance totale du système. Les contributions vectorielles indiquent quelles variables discriminent le plus fortement les performances géographiques.
+
+# Visualisations
+
+## Question 6 : Évolution du CA mensuel par catégorie
+Ce graphique en barres empilées illustre la contribution de chaque type de produit au chiffre d'affaires global mois après mois.
+
+```{r q6_graph_barres}
+donnees_ventes %>%
+  mutate(mois = format(date, "%Y-%m")) %>%
+  group_by(mois, categorie) %>%
+  summarise(ca_total = sum(ca), .groups = 'drop') %>%
+  ggplot(aes(x = mois, y = ca_total, fill = categorie)) +
+  geom_bar(stat = "identity") +
+  scale_fill_viridis_d(option = "viridis") +
+  theme_minimal() +
+  labs(
+    title = "Évolution Mensuelle du Chiffre d'Affaires par Catégorie",
+    x = "Période (Mois)",
+    y = "Chiffre d'Affaires Cumulé (€)",
+    fill = "Catégorie"
+  ) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## Question 7 : Boxplot interactif de la distribution des prix
+Ce diagramme permet d'étudier la distribution et la dispersion des prix pratiqués selon l'application ou non de promotions.
+
+```{r q7_boxplot}
+g7 <- ggplot(donnees_ventes, aes(x = categorie, y = prix_unitaire, fill = promotion)) +
+  geom_boxplot(outlier.colour = "red") +
+  scale_fill_brewer(palette = "Pastel1") +
+  theme_minimal() +
+  labs(
+    title = "Dispersion des Prix Unitaires par Catégorie",
+    x = "Catégorie de produit",
+    y = "Prix Unitaire (€)"
+  )
+
+ggplotly(g7)
+```
+
+## Question 8 : Nuage de points avec courbe de tendance LOESS
+Analyse visuelle de la relation entre les volumes achetés par transaction et le montant financier généré.
+
+```{r q8_dispersion}
+g8 <- ggplot(donnees_ventes, aes(x = quantite, y = ca)) +
+  geom_point(alpha = 0.4, color = "steelblue", aes(text = paste("Client ID :", client_id))) +
+  geom_smooth(method = "loess", color = "darkred", se = FALSE) +
+  theme_minimal() +
+  labs(
+    title = "Relation Quantités vendues vs Chiffre d'Affaires",
+    x = "Quantités achetées",
+    y = "Chiffre d'Affaires de la transaction (€)"
+  )
+
+ggplotly(g8, tooltip = "text")
+```
+
+## Question 9 : Corrélogramme des variables quantitatives
+Visualisation de la matrice de corrélation pour identifier l'intensité des liaisons linéaires entre nos indicateurs de performance métriques.
+
+```{r q9_correlation}
+matrice_corr <- donnees_ventes %>% 
+  select(prix_unitaire, quantite, ca) %>% 
+  cor()
+
+ggcorrplot(
+  matrice_corr, 
+  hc.order = TRUE, 
+  type = "lower", 
+  lab = TRUE, 
+  colors = c("#E46726", "white", "#6D9EC1")
+)
+```
+
+## Question 10 : Heatmap du CA moyen par temporalité croisée
+Cette carte de chaleur permet de repérer instantanément les moments les plus rentables en croisant les jours de la semaine et les mois de l'année.
+
+```{r q10_heatmap}
+donnees_ventes %>%
+  mutate(
+    jour_semaine = wday(date, label = TRUE, locale = "fr_FR.UTF-8"),
+    mois = month(date, label = TRUE, locale = "fr_FR.UTF-8")
+  ) %>%
+  group_by(jour_semaine, mois) %>%
+  summarise(ca_moyen = mean(ca), .groups = 'drop') %>%
+  ggplot(aes(x = mois, y = jour_semaine, fill = ca_moyen)) +
+  geom_tile(color = "white", lwd = 0.5) +
+  scale_fill_viridis_c(option = "plasma") +
+  theme_minimal() +
+  labs(
+    title = "Performance Horaire : Matrice Temporelle du CA Moyen",
+    x = "Mois de l'année",
+    y = "Jour de la semaine",
+    fill = "CA Moyen (€)"
+  )
+```
